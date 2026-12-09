@@ -8,7 +8,8 @@
 
 Проверено на Python 3.12, CPU, Windows. Положите исходные файлы в `data/`:
 `catalog.parquet`, `history.parquet`, `requests.parquet`, `requests_extra.parquet`.
-Данные, модели и результаты не хранятся в Git.
+Исходные данные и модели не хранятся в Git. По требованиям задания в корне
+репозитория размещён `answer_extra.csv` — результат для расширенного набора запросов.
 
 ```powershell
 python -m venv .venv
@@ -31,9 +32,12 @@ python -m avito_recs predict --requests data/requests_extra.parquet --output out
 python -m avito_recs validate --requests data/requests_extra.parquet --answer outputs/answer_extra.csv
 ```
 
-`outputs/answer.csv` предназначен для основного набора запросов. CSV имеет UTF-8,
+`outputs/answer.csv` предназначен для основного набора запросов (31 038 строк,
+около 4.18 МБ, меньше лимита 5 МБ). CSV имеет UTF-8,
 заголовок `request_id,item_ids`, одну строку на запрос и до 10 уникальных ID через пробел.
-Если допустимых объявлений меньше 10, список короче. Неизвестный anchor даёт пустую строку.
+Если допустимых объявлений меньше 10, список короче. В основном ответе один такой
+запрос: для него существуют ровно 3 допустимых объявления, и выданы все 3.
+Неизвестный anchor даёт пустую строку.
 Отрицательные ID корректны и не преобразуются в положительные.
 
 ## Что обучается
@@ -142,7 +146,7 @@ python -m avito_recs train --train-queries 25000 --valid-queries 10000 --threads
 
 Проверка кода: `python -m pip install pytest==9.2.0`, затем `python -m pytest -q`.
 Данные и модели игнорируются `.gitignore`, поэтому репозиторий содержит минимум
-файлов, необходимых для воспроизведения.
+файлов, необходимых для воспроизведения, и требуемый расширенный CSV.
 
 ## Как применять в проде
 
