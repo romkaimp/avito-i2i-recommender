@@ -1,0 +1,14 @@
+.venv/
+.uv-cache/
+.idea/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+data/
+artifacts/
+outputs/
+catboost_info/
+*.log
+.env
+.env.*
+!.env.example

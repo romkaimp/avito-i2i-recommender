@@ -1,0 +1,22 @@
+[project]
+name = "avito-i2i-recommender"
+version = "0.1.0"
+description = "Time-aware item-to-item recommendations for the Avito bootcamp"
+requires-python = ">=3.12"
+dependencies = ["numpy", "polars", "pyarrow", "scipy", "catboost"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+avito-recs = "avito_recs.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["avito_recs*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
