@@ -26,29 +26,6 @@ def time_bounds(path: Path) -> tuple[int, int]:
     return int(row[0]), int(row[1])
 
 
-def make_queries(path: Path, cutoff: int, limit: int, seed: int) -> pl.DataFrame:
-    """Аналог тестовых запросов: уникальные user/anchor за последние 6 часов.
-
-    Выборка не зависит от будущих сообщений. anchor_view_offset_us описывает
-    прошлый просмотр, а признаки считаются на ОБЩИЙ cutoff, как в задании.
-    """
-    queries = (
-        history(path, cutoff, days=0.25)
-        .filter(pl.col("event_type") == "view")
-        .group_by("user_id", "item_id")
-        .agg(pl.col(TIME).max().alias("anchor_view_offset_us"))
-        .rename({"item_id": "anchor_item_id"})
-        .sort("user_id", "anchor_item_id")
-        .collect(engine="streaming")
-    )
-    if queries.height > limit:
-        queries = queries.sample(n=limit, seed=seed).sort("user_id", "anchor_item_id")
-    return queries.with_columns(
-        pl.concat_str(pl.lit(f"v{cutoff}_"), "user_id", pl.lit("_"), "anchor_item_id")
-        .alias("request_id")
-    ).select("request_id", "user_id", "anchor_item_id", "anchor_view_offset_us")
-
-
 def future_messages(path: Path, cutoff: int) -> pl.DataFrame:
     return (
         pl.scan_parquet(path)
