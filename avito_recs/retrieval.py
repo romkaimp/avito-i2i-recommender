@@ -3,6 +3,8 @@
 import numpy as np
 from scipy.sparse import csr_matrix
 
+from .timeline import CONTEXT
+
 HORIZONS = (1, 6, 24, 72, 168)
 ACTIONS = ("views", "favorites", "messages")
 ITEM_FEATURES = [
@@ -12,13 +14,21 @@ ITEM_FEATURES = [
 ]
 GRAPH_FEATURES = ["anchor_overlap", "profile_overlap", "profile_to_contact",
                   "anchor_similarity", "profile_similarity"]
-FEATURES = ITEM_FEATURES + GRAPH_FEATURES + [
+BASE = ITEM_FEATURES + GRAPH_FEATURES + [
     "seen", "my_views", "my_favorites", "my_age_h", "my_first_age_h",
     "my_favorite_age_h", "before_anchor_h", "my_order", "same_location",
     "location_visits", "location_favorites", "location_contacts", "location_share",
     "user_items", "user_contacts", "user_favorites", "anchor_views", "anchor_favorite",
     "anchor_contact", "anchor_age_h", "anchor_audience", "source_score",
 ]
+COLLABORATIVE = [
+    "cross_view", "cross_contact", "cross_favorite", "cross_recent",
+    "cross_close", "cross_similarity", "cross_contact_norm", "cross_favorite_norm",
+    "cross_rank", "nearby_rank", "recent_match", "recent_contact", "recent_similarity",
+    "fresh_rank", "demand_rank", "local_supply", "market_size", "market_views",
+    "location_activity", "relative_age", "relative_views", "recent_seen",
+]
+FEATURES = BASE + COLLABORATIVE + CONTEXT
 
 
 def popular_pools(locations, demand, ids):
@@ -99,25 +109,41 @@ class Group:
         self.norm = np.sqrt(np.asarray(self.graph.power(2).sum(axis=0)).ravel() + 1)
         self.contacts = matrix((self.msg > 0) * np.exp2(-self.age / 168))
         self.contacts.eliminate_zeros()
+        self.likes = matrix((self.fav > 0) * np.exp2(-self.age / 168))
+        self.likes.eliminate_zeros()
+        self.recent = matrix(np.exp2(-self.age / 18) * strength)
+        self.recent.data[self.recent.data < .08] = 0
+        self.recent.eliminate_zeros()
+        self.audience = self.stats[:, 0]
+        self.supply = np.unique(locations, return_inverse=True, return_counts=True)
+        self.demand_rank = np.empty(len(ids), dtype=np.int32)
+        self.demand_rank[self.popular] = np.arange(len(ids))
+        self.market_views = self.views.sum()
         self.profile = matrix(strength * np.exp2(-self.age / 36) / self.norm[self.items])
         self.profile.data[self.profile.data < .015] = 0
         self.profile.eliminate_zeros()
 
-    def overlaps(self, rows, anchors):
+    def overlaps(self, rows, anchors, neighbors):
         """Считаем только строки нужных запросов, без полной матрицы item × item."""
         direct = self.inverse[anchors]
         shared = (self.profile[rows.clip(min=0)] @ self.inverse).tocsr()
         # Собственные действия хранятся в отдельных признаках.
-        for matrix in [direct, shared]:
+        recent = (self.recent[rows.clip(min=0)] @ self.inverse).tocsr()
+        for matrix in [direct, shared, recent]:
             owners = np.repeat(rows, np.diff(matrix.indptr))
             matrix.data[matrix.indices == owners] = 0
             matrix.eliminate_zeros()
-        return direct @ self.graph, shared @ self.graph, shared @ self.contacts
+        # Близкие пользователи во всех регионах и отдельный граф недавних интересов.
+        return (direct @ self.graph, shared @ self.graph, shared @ self.contacts,
+                neighbors @ self.graph, neighbors @ self.contacts, neighbors @ self.likes,
+                neighbors @ self.recent, neighbors.power(2) @ self.graph,
+                recent @ self.graph, recent @ self.contacts)
 
-    def batch(self, users, anchors, anchor_hours):
+    def batch(self, users, anchors, anchor_hours, neighbors, cutoff):
         rows = np.searchsorted(self.users, users)
         known = (rows < len(self.users)) & (self.users[rows.clip(max=len(self.users)-1)] == users)
-        matrices = self.overlaps(np.where(known, rows, -1), anchors)
+        user_knn = neighbors.for_group(users, self.users)
+        matrices = self.overlaps(np.where(known, rows, -1), anchors, user_knn)
         for j, (row, anchor, hours) in enumerate(zip(rows, anchors, anchor_hours)):
             edges = []
             for matrix in matrices:
@@ -125,8 +151,11 @@ class Group:
                 edges.append((matrix.indices[s], matrix.data[s]))
             if not known[j]:
                 # Новый покупатель получает соседей anchor, без чужого профиля.
-                edges[1:] = [(np.empty(0, int), np.empty(0))] * 2
-            yield self.candidates(row if known[j] else None, anchor, hours, edges)
+                for k in [1, 2, 8, 9]:
+                    edges[k] = (np.empty(0, int), np.empty(0))
+            ids, features = self.candidates(row if known[j] else None, anchor, hours, edges)
+            context = neighbors.timeline.describe(users[j], cutoff, ids)
+            yield ids, np.column_stack([features, context])
 
     def candidates(self, row, anchor, hours, edges):
         section = slice(0, 0) if row is None else slice(*self.ptr[row:row + 2])
@@ -139,12 +168,14 @@ class Group:
         ]))
         pool = pool[(pool != anchor) & ~np.isin(pool, blocked)]
         if not len(pool):
-            return self.ids[pool], np.empty((0, len(FEATURES)), np.float32)
-        graph = np.zeros((len(pool), 5), np.float32)
+            return self.ids[pool], np.empty((0, len(BASE) + len(COLLABORATIVE)), np.float32)
+        edge = np.zeros((len(pool), len(edges)), np.float32)
         for k, (indices, values) in enumerate(edges):
             positions = np.searchsorted(pool, indices)
             valid = pool[positions.clip(max=len(pool)-1)] == indices
-            graph[positions[valid], k] = values[valid]
+            edge[positions[valid], k] = values[valid]
+        graph = np.zeros((len(pool), 5), np.float32)
+        graph[:, :3] = edge[:, :3]
         graph[:, 3] = graph[:, 0] / self.norm[pool] / self.norm[anchor]
         graph[:, 4] = graph[:, 1] / self.norm[pool]
         locs = self.locations[pool]
@@ -153,11 +184,40 @@ class Group:
         score = (self.demand[pool] + 2 * same + 15 * personal
                  + 2 * np.log1p(graph[:, 0]) + 3 * np.log1p(graph[:, 1])
                  + 3 * np.log1p(graph[:, 2]) + 5 * graph[:, 3] + 4 * graph[:, 4])
-        best = np.lexsort((self.ids[pool], -score))[:100]
+        # Понижаем вес хитов, которые часто совпадают даже у случайных покупателей.
+        denom = (self.audience[pool] + 4) ** .55
+        cross = (edge[:, 3] + .6 * edge[:, 4] + .25 * edge[:, 5]
+                 + .12 * edge[:, 6] + 4 * edge[:, 7]) / denom
+        broad = (graph[:, 1] + .25 * graph[:, 2]) / denom
+        fresh = (edge[:, 8] + .25 * edge[:, 9]) / denom
+        def rank(signal):
+            # Равные сигналы получают один ранг, нулевые совпадения — отдельное значение.
+            return np.where(signal > 0, np.searchsorted(np.sort(-signal), -signal), 10000)
+        cr, br, fr = map(rank, (cross, broad, fresh))
+        priority = (12 / (cr + 8) + 10 / (br + 8) + 6 / (fr + 8)
+                    + 2 / (self.demand_rank[pool] + 12) + .012 * score
+                    + .15 * same + 1.5 * personal / (1 + self.age_for(mine, section, pool) / 72))
+        best = np.lexsort((self.ids[pool], -priority))[:100]
         chosen = pool[best]
         features = self.describe(section, anchor, hours, chosen, score[best])
-        x = np.column_stack([self.stats[chosen], graph[best], features]).astype(np.float32)
+        ev = edge[best]
+        count = self.supply[2][self.supply[1][chosen]]
+        extra = np.column_stack([
+            ev[:, 3:8], cross[best], ev[:, 4] / denom[best], ev[:, 5] / denom[best],
+            cr[best], br[best], ev[:, 8:10], fresh[best], fr[best], self.demand_rank[chosen],
+            count, np.full(len(best), len(self.ids)), np.full(len(best), self.market_views),
+            features[:, 9] / np.sqrt(count), self.stats[chosen, 1] / (self.stats[anchor, 1] + 1),
+            self.audience[chosen] / (self.audience[anchor] + 1),
+            features[:, 1] / (features[:, 3] + 1),
+        ])
+        x = np.column_stack([self.stats[chosen], graph[best], features, extra]).astype(np.float32)
         return self.ids[chosen], x
+
+    def age_for(self, mine, section, pool):
+        age = np.zeros(len(pool))
+        if len(mine):
+            age = self.age[section][np.searchsorted(mine, pool).clip(max=len(mine)-1)]
+        return age
 
     def describe(self, section, anchor, hours, chosen, score):
         """События покупателя по объявлению, предпочтения по локациям, контекст."""

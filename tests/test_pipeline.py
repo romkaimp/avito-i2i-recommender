@@ -9,6 +9,8 @@ from catboost import CatBoostClassifier
 from avito_recs.data import DAY_US, HOUR_US, TIME
 from avito_recs.examples import batches
 from avito_recs.inference import predict
+from avito_recs.neighbors import find_neighbors
+from avito_recs.timeline import Timeline
 from avito_recs.retrieval import FEATURES
 from avito_recs.store import Store, prepare
 from avito_recs.validate import validate_answer
@@ -86,6 +88,33 @@ def test_metrics_count_missed_targets_and_empty_results():
     assert values["ndcg10"] == pytest.approx(expected / 2)
     assert values["ndcg10_all"] == pytest.approx(expected / 4)
     assert values["recall100"] == pytest.approx(1 / 6)
+
+
+def test_cross_market_neighbor_and_unavailable_events(tmp_path):
+    # Сосед видел ту же карточку в другом регионе. Его действия в текущей
+    # группе полезны, но запрещённые и снятые карточки не могут попасть в ответ.
+    catalog = pl.DataFrame({"item_id": [10, 11, 12, 20], "microcat_id": [1]*4,
+                            "region_id": [1, 1, 1, 2], "location_id": [1, 1, 1, 2]})
+    catalog.write_parquet(tmp_path / "catalog.parquet")
+    events = [(1, 10, -30), (1, 20, -60), (2, 20, -50), (2, 11, -40),
+              (3, 12, -20), (3, 20, 0), (1, 99, -120)]
+    pl.DataFrame(events, schema=["user_id", "item_id", TIME], orient="row").with_columns(
+        pl.lit("view").alias("event_type")
+    ).write_parquet(tmp_path / "history.parquet")
+    folder = tmp_path / "index"
+    prepare(tmp_path, folder, 10)
+    _, indices, sim = find_neighbors(folder, np.array([1]), 0)
+    buyers = Timeline(folder).buyers
+    assert buyers[indices[0, sim[0] > 0]].tolist() == [2]
+    q = pl.DataFrame({"user_id": [1], "anchor_item_id": [10], "anchor_view_offset_us": [-30]})
+    ids, x = next(batches(Store(folder), q, 0))[1][0]
+    assert set(ids) == {11, 12}
+    assert x[ids == 11, FEATURES.index("cross_view")].item() > 0
+    assert x[ids == 12, FEATURES.index("cross_view")].item() == 0
+
+
+def test_feature_schema_is_unique():
+    assert len(FEATURES) == len(set(FEATURES))
 
 
 def test_predict_roundtrip(sample):

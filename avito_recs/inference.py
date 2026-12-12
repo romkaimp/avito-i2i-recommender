@@ -11,14 +11,16 @@ import polars as pl
 
 from .examples import batches
 from .learning import load_models, scores
+from .neighbors import Neighbors, find_neighbors
 from .store import Store
 
 
-def predict_part(model_dir, requests, batch_size):
+def predict_part(model_dir, requests, batch_size, arrays=None):
     index = Store(model_dir / "index")
+    neighbors = Neighbors(index.folder, arrays) if arrays is not None else None
     selected, models = load_models(model_dir)
     answers = {}
-    for positions, candidates in batches(index, requests, index.snapshot["cutoff"], batch_size):
+    for positions, candidates in batches(index, requests, index.snapshot["cutoff"], batch_size, neighbors):
         sizes = np.array([len(items) for items, x in candidates])
         if not sizes.sum():
             continue
@@ -55,14 +57,22 @@ def predict(model_dir: Path, requests_path: Path, output: Path, workers=1, batch
     if workers == 1:
         answers = predict_part(model_dir, requests, batch_size)
     else:
-        lookup = pl.read_parquet(model_dir / "index/catalog.parquet", columns=["item_id", "group"])
+        # Матрица всей истории строится один раз до запуска рабочих процессов.
+        folder = model_dir / "index"
+        cutoff = json.loads((folder / "snapshot.json").read_text())["cutoff"]
+        buyers, ids, scores_knn = find_neighbors(folder, requests["user_id"].to_numpy(), cutoff)
+        lookup = pl.read_parquet(folder / "catalog.parquet", columns=["item_id", "group"])
         assigned = requests.join(lookup, left_on="anchor_item_id", right_on="item_id")
         parts = (
             assigned.with_columns((pl.col("group") % workers).alias("worker")).partition_by("worker")
         )
         answers = {}
         with ProcessPoolExecutor(max_workers=workers) as executor:
-            tasks = [executor.submit(predict_part, model_dir, p, batch_size) for p in parts]
+            tasks = []
+            for part in parts:
+                rows = np.searchsorted(buyers, np.unique(part["user_id"].to_numpy()))
+                arrays = buyers[rows], ids[rows], scores_knn[rows]
+                tasks.append(executor.submit(predict_part, model_dir, part, batch_size, arrays))
             for task in tasks:
                 answers.update(task.result())
                 print(f"Predicted {len(answers)} / {len(requests)}", flush=True)

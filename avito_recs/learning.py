@@ -9,7 +9,8 @@ from catboost import CatBoostClassifier, CatBoostRanker, Pool
 from .retrieval import FEATURES
 from .windows import metrics
 
-VARIANTS = ("logloss", "pairwise", "blend")
+BLENDS = {"blend": .5, "rank_heavy": .75, "classifier_heavy": .25}
+VARIANTS = ("logloss", "pairwise", *BLENDS)
 
 
 def fold(output, day):
@@ -57,12 +58,14 @@ def scores(models, x, sizes, trees=0):
         # У разных функций потерь разные шкалы. Усредняем после нормализации
         # внутри запроса, чтобы результат не зависел от соседних запросов в батче.
         group = np.repeat(np.arange(len(sizes)), sizes)
-        raw["blend"] = np.zeros(len(x))
+        scaled = {}
         for name in ("logloss", "pairwise"):
             z = raw[name]
             centered = z - (np.bincount(group, weights=z, minlength=len(sizes)) / sizes.clip(min=1))[group]
             var = np.bincount(group, weights=centered**2, minlength=len(sizes)) / sizes.clip(min=1)
-            raw["blend"] += centered / np.sqrt(var[group] + 1e-6)
+            scaled[name] = centered / np.sqrt(var[group] + 1e-6)
+        for name, weight in BLENDS.items():
+            raw[name] = weight * scaled["pairwise"] + (1 - weight) * scaled["logloss"]
     return raw
 
 
@@ -78,7 +81,21 @@ def evaluate_models(output, day, models, trees):
     return results
 
 
-def learn(output: Path, days=14, device="GPU", trees=1400):
+def select(output, models, days, device, trees):
+    """Фиксируем параметры на предпоследнем дне до расчёта итоговых метрик."""
+    steps = sorted({trees, *range(400, trees, 400)})
+    selection = {n: evaluate_models(output, 2, models, n) for n in steps}
+    best, selected = max(((n, name) for n in steps for name in VARIANTS),
+                         key=lambda p: selection[p[0]][p[1]]["ndcg10"])
+    print(f"Selected: {selected}, {best} trees", flush=True)
+    holdout = evaluate_models(output, 1, models, best)[selected]
+    report = dict(days=days, device=device, trees=best, selected=selected,
+                  selection=selection, holdout=holdout)
+    (output / "metrics.json").write_text(json.dumps(report, indent=2))
+    return report
+
+
+def learn(output: Path, days=14, device="GPU", trees=2000):
     # День 2 выбирает модель. День 1 не участвует в выборе или обучении до оценки.
     train = train_pool(output, range(days, 2, -1))
     models = {}
@@ -86,20 +103,12 @@ def learn(output: Path, days=14, device="GPU", trees=1400):
         models[name] = fit(train, name, trees, device, 42)
         models[name].save_model(str(output / f"check_{name}.cbm"))
     del train
-    steps = sorted({trees, *range(100, min(601, trees), 100), *range(800, trees, 200)})
-    selection = {n: evaluate_models(output, 2, models, n) for n in steps}
-    best, selected = max(((n, name) for n in steps for name in VARIANTS),
-                         key=lambda p: selection[p[0]][p[1]]["ndcg10"])
-    print(f"Selected: {selected}, {best} trees", flush=True)
-    holdout = evaluate_models(output, 1, models, best)[selected]
-    print(f"Holdout: {holdout}", flush=True)
-    report = dict(days=days, device=device, trees=best, selected=selected,
-                  selection=selection, holdout=holdout)
-    (output / "metrics.json").write_text(json.dumps(report, indent=2))
+    report = select(output, models, days, device, trees)
+    selected, best = report["selected"], report["trees"]
     # Только теперь добавляем оба последних окна и переобучаем выбранный вариант.
     train = train_pool(output, range(days, 0, -1))
     for name in models:
-        if selected in ("blend", name):
+        if selected in BLENDS or selected == name:
             model = fit(train, name, best, device, 42)
             model.save_model(str(output / f"{name}.cbm"))
     (output / "ranking.json").write_text(json.dumps({"selected": selected}))
@@ -110,6 +119,6 @@ def load_models(output: Path):
     selected = json.loads((output / "ranking.json").read_text())["selected"]
     models = {}
     for name, cls in [("logloss", CatBoostClassifier), ("pairwise", CatBoostRanker)]:
-        if selected in (name, "blend"):
+        if selected in BLENDS or selected == name:
             models[name] = cls().load_model(str(output / f"{name}.cbm"))
     return selected, models

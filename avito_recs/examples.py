@@ -8,16 +8,20 @@ import polars as pl
 
 from .data import DAY_US, HOUR_US
 from .retrieval import FEATURES, Group
+from .neighbors import Neighbors, find_neighbors
 from .store import Store
 from .windows import labeled_queries, metrics
 
 
-def batches(store, queries, cutoff, batch_size=512):
+def batches(store, queries, cutoff, batch_size=512, neighbors=None):
     """Возвращает исходные номера запросов, ID кандидатов и признаки."""
     if cutoff > store.snapshot["cutoff"]:
         raise ValueError("Index ends before the requested cutoff")
     if (queries["anchor_view_offset_us"] >= cutoff).any():
         raise ValueError("Anchor outside the past window")
+    if neighbors is None:
+        arrays = find_neighbors(store.folder, queries["user_id"].to_numpy(), cutoff)
+        neighbors = Neighbors(store.folder, arrays)
     keys = queries.select("user_id", "anchor_item_id", "anchor_view_offset_us").with_row_index("q")
     joined = keys.join(store.catalog.select("item_id", "group", "item"),
                        left_on="anchor_item_id", right_on="item_id").sort("group", "q")
@@ -41,12 +45,13 @@ def batches(store, queries, cutoff, batch_size=512):
         model = Group(item_id[part], location[part], events)
         for block in frame.iter_slices(batch_size):
             hours = (cutoff - block["anchor_view_offset_us"].to_numpy()) / HOUR_US
-            rows = model.batch(block["user_id"].to_numpy(), block["item"].to_numpy(), hours)
+            rows = model.batch(block["user_id"].to_numpy(), block["item"].to_numpy(),
+                               hours, neighbors, cutoff)
             yield block["q"].to_list(), list(rows)
         del model
 
 
-def make_fold(data: Path, output: Path, day: int, cutoff: int = 0):
+def make_fold(data: Path, output: Path, day: int, cutoff: int = 0, neighbors=None):
     start = perf_counter()
     store = Store(output / "index")
     boundary = cutoff - day * DAY_US
@@ -59,14 +64,14 @@ def make_fold(data: Path, output: Path, day: int, cutoff: int = 0):
     sizes = np.zeros(n, dtype=np.int32)
     x = np.zeros((n, 100, len(FEATURES)), dtype=np.float32)
     y = np.zeros((n, 100), dtype=np.uint8)
-    for positions, rows in batches(store, queries, boundary):
+    for positions, rows in batches(store, queries, boundary, neighbors=neighbors):
         for q, (items, features) in zip(positions, rows):
             sizes[q] = len(items)
             x[q, :len(items)] = features
             y[q, :len(items)] = np.isin(items, targets[q])
     used = np.arange(100) < sizes[:, None]
     features, labels = x[used], y[used]
-    report, _ = metrics(labels, features[:, -1], sizes, relevant, total)
+    report, _ = metrics(labels, features[:, FEATURES.index("source_score")], sizes, relevant, total)
     print(f"Day {day}, {perf_counter()-start:.1f}s, {report}", flush=True)
     np.savez(output / f"day{day}.npz", x=features, y=labels, sizes=sizes,
              relevant=relevant, total=total, cutoff=boundary)

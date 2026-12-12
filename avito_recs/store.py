@@ -7,6 +7,7 @@ import numpy as np
 import polars as pl
 
 from .data import KEYS, TIME, DAY_US, history
+from .timeline import prepare_timeline
 
 
 def prepare(data: Path, folder: Path, cutoff: int = 0):
@@ -43,12 +44,15 @@ def prepare(data: Path, folder: Path, cutoff: int = 0):
         np.save(folder / f"{col}.npy", events[col].to_numpy())
     np.save(folder / "offsets.npy", np.r_[0, counts.cumsum()])
     (folder / "snapshot.json").write_text(json.dumps({"cutoff": cutoff, "first": first}))
+    del events, mapping, catalog, frame
+    prepare_timeline(data, folder, cutoff)
 
 
 class Store:
     """Общие массивы открываются через mmap, в памяти обрабатывается одна группа."""
 
     def __init__(self, folder):
+        self.folder = folder
         self.catalog = pl.read_parquet(folder / "catalog.parquet")
         self.offsets = np.load(folder / "offsets.npy")
         self.snapshot = json.loads((folder / "snapshot.json").read_text())
