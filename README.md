@@ -6,10 +6,8 @@
 
 ## Быстрый запуск
 
-Проверено на Python 3.12, CPU, Windows. Положите исходные файлы в `data/`:
+Проверено на Python 3.12, CPU. Данные надо положить в `data/`:
 `catalog.parquet`, `history.parquet`, `requests.parquet`, `requests_extra.parquet`.
-Исходные данные и модели не хранятся в Git. По требованиям задания в корне
-репозитория размещён `answer_extra.csv` — результат для расширенного набора запросов.
 
 ```powershell
 python -m venv .venv
