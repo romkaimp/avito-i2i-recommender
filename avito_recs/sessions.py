@@ -3,7 +3,6 @@
 import numpy as np
 from scipy.sparse import csr_matrix
 
-
 SESSION_FEATURES = [
     "session_support", "session_contact", "anchor_session", "session_intent",
     "second_hop", "second_contact", "session_rank", "second_rank",

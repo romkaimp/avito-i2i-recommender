@@ -7,13 +7,14 @@ import numpy as np
 import polars as pl
 
 from .data import DAY_US, HOUR_US, TIME
-from .retrieval import FEATURES, Group, WIDTH
 from .neighbors import Neighbors, find_neighbors
+from .retrieval import CORE, FEATURES, WIDTH, Group
 from .store import Store
+from .transfer import Transfer
 from .windows import labeled_queries, metrics
 
 
-def batches(store, queries, cutoff, batch_size=512, neighbors=None):
+def base_batches(store, queries, cutoff, batch_size=512, neighbors=None):
     """Возвращает исходные номера запросов, ID кандидатов и признаки."""
     if cutoff > store.snapshot["cutoff"]:
         raise ValueError("Index ends before the requested cutoff")
@@ -40,7 +41,7 @@ def batches(store, queries, cutoff, batch_size=512, neighbors=None):
                 ids, loc = item_id[part], location[part]
                 order = np.argsort(loc != loc[a], kind="stable")
                 chosen = ids[order[order != a][:WIDTH]]
-                yield [q], [(chosen, np.zeros((len(chosen), len(FEATURES)), np.float32))]
+                yield [q], [(chosen, np.zeros((len(chosen), len(CORE)), np.float32))]
             continue
         model = Group(item_id[part], location[part], events)
         for block in frame.iter_slices(batch_size):
@@ -49,6 +50,36 @@ def batches(store, queries, cutoff, batch_size=512, neighbors=None):
                                hours, neighbors, cutoff)
             yield block["q"].to_list(), list(rows)
         del model
+
+
+def batches(store, queries, cutoff, batch_size=256, neighbors=None, graph=None, extended=True):
+    """Считаем перенос между рынками сразу для нескольких малых групп."""
+    if cutoff > store.snapshot["cutoff"]:
+        raise ValueError("Index ends before the requested cutoff")
+    source = base_batches(store, queries, cutoff, batch_size, neighbors)
+    if not extended:
+        yield from source
+        return
+
+    transfer = Transfer(store.folder, cutoff, graph)
+    buyers = queries["user_id"].to_numpy()
+    positions, rows = [], []
+
+    def enrich():
+        sizes = np.array([len(ids) for ids, _ in rows])
+        items = np.concatenate([ids for ids, _ in rows])
+        extra = transfer.describe(buyers[positions], items, sizes)
+        parts = np.split(extra, sizes.cumsum()[:-1])
+        return [(ids, np.column_stack([x, z])) for (ids, x), z in zip(rows, parts, strict=True)]
+
+    for ids, candidates in source:
+        positions.extend(ids)
+        rows.extend(candidates)
+        if len(rows) >= 256:
+            yield positions, enrich()
+            positions, rows = [], []
+    if rows:
+        yield positions, enrich()
 
 
 def make_fold(data: Path, output: Path, day: int, cutoff: int = 0):

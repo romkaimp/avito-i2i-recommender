@@ -4,15 +4,15 @@ import json
 import numpy as np
 import polars as pl
 import pytest
-from catboost import CatBoostClassifier
 
 from avito_recs.data import DAY_US, HOUR_US, TIME
 from avito_recs.examples import batches
 from avito_recs.inference import predict
 from avito_recs.neighbors import find_neighbors
-from avito_recs.timeline import Timeline
 from avito_recs.retrieval import FEATURES
 from avito_recs.store import Store, prepare
+from avito_recs.timeline import Timeline
+from avito_recs.transfer import NAMES, Transfer
 from avito_recs.validate import validate_answer
 from avito_recs.windows import labeled_queries, metrics
 
@@ -117,6 +117,42 @@ def test_feature_schema_is_unique():
     assert len(FEATURES) == len(set(FEATURES))
 
 
+def test_no_transfer_from_future_and_graph_reuse(sample):
+    path, _ = sample
+    folder = path / "index"
+    graph = Transfer(folder, 0)
+    graph.save(path / "graph")
+    loaded = Transfer(folder, 0, path / "graph")
+    buyers = np.array([1, 2, 999])
+    ids = np.array([12, 14, 11, 14, 11])
+    sizes = np.array([2, 2, 1])
+    x = graph.describe(buyers, ids, sizes)
+    assert x[0, NAMES.index("path_sum")] > 0
+    assert x[1, NAMES.index("path_sum")] == 0
+    assert x[1, NAMES.index("city_mass")] > 0
+    assert not x[-1].any()
+    np.testing.assert_array_equal(x, loaded.describe(buyers, ids, sizes))
+    with pytest.raises(ValueError, match="cutoff"):
+        Transfer(folder, -1, path / "graph")
+
+
+def test_transfer_uses_an_indirect_connection_without_a_shared_view(tmp_path):
+    # Покупатели 1 и 3 не видели одинаковых карточек, но 2 видел обе.
+    catalog = pl.DataFrame({"item_id": [11, 12, 13, 14], "microcat_id": [1, 2, 1, 1],
+                            "region_id": [1]*4, "location_id": [7, 8, 8, 8]})
+    catalog.write_parquet(tmp_path / "catalog.parquet")
+    events = [(1, 11, -50), (2, 11, -40), (2, 12, -30), (3, 12, -20), (3, 13, -10)]
+    pl.DataFrame(events, schema=["user_id", "item_id", TIME], orient="row").with_columns(
+        pl.lit("view").alias("event_type")
+    ).write_parquet(tmp_path / "history.parquet")
+    prepare(tmp_path, tmp_path / "index")
+    graph = Transfer(tmp_path / "index", 0)
+    x = graph.describe(np.array([1]), np.array([13, 14]), np.array([2]))
+    assert x[0, NAMES.index("path_sum")] == 0
+    assert x[0, NAMES.index("via_community")] > 0
+    assert x[1, NAMES.index("via_community")] == 0
+
+
 def test_recall_and_oracle_with_over_100_candidates():
     y = np.zeros(120, dtype=np.uint8)
     y[-1] = 1
@@ -128,6 +164,7 @@ def test_recall_and_oracle_with_over_100_candidates():
 
 def test_attention_is_independent_of_padding_and_order():
     import torch
+
     from avito_recs.neural import RankingNet, loss
     torch.manual_seed(2)
     x = torch.randn(2, 5, len(FEATURES))
@@ -161,15 +198,21 @@ def test_supervision_is_not_a_feature(sample):
 
 
 def test_predict_roundtrip(sample):
+    import torch
+
+    from avito_recs.neural import SETTINGS, RankingNet, fit_scale
+
     path, _ = sample
     serving = path / "serving"
     prepare(path, serving / "index", 0)
-    # Маленькая модель позволяет проверить реальную загрузку и расчёт CatBoost.
-    x = np.random.default_rng(0).normal(size=(50, len(FEATURES)))
-    model = CatBoostClassifier(iterations=3, verbose=False, allow_writing_files=False)
-    model.fit(x, x[:, 0] > 0)
-    model.save_model(str(serving / "logloss.cbm"))
-    (serving / "ranking.json").write_text(json.dumps({"selected": "logloss"}))
+    Transfer(serving / "index", 0).save(serving / "graph")
+    x = np.random.default_rng(0).normal(size=(50, len(FEATURES))).astype(np.float32)
+    for name, attention, seed, _ in SETTINGS:
+        torch.manual_seed(seed)
+        model = RankingNet(attention)
+        torch.save({"attention": attention, "weights": model.state_dict(),
+                    "stats": fit_scale(x, "cpu")}, serving / f"{name}.pt")
+    (serving / "ranking.json").write_text(json.dumps({"selected": "neural", "transfer": True}))
     answer = path / "answer.csv"
     predict(serving, path / "requests.parquet", answer, batch_size=1)
     checked = validate_answer(answer, path / "requests.parquet", path / "catalog.parquet",

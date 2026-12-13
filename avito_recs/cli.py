@@ -13,13 +13,13 @@ def main() -> None:
     inspect.add_argument("--data-dir", type=Path, default=Path("data"))
     train = sub.add_parser("train", help="Temporal validation, ranker training and final index")
     train.add_argument("--data-dir", type=Path, default=Path("data"))
-    train.add_argument("--output-dir", type=Path, default=Path("artifacts/v4"))
+    train.add_argument("--output-dir", type=Path, default=Path("artifacts/v5"))
     train.add_argument("--cutoff-us", type=int, default=0)
     train.add_argument("--device", choices=["GPU", "CPU"], default="CPU")
     train.add_argument("--days", type=int, default=14)
     train.add_argument("--workers", type=int, default=1)
     predict = sub.add_parser("predict", help="Write request_id,item_ids CSV")
-    predict.add_argument("--model-dir", type=Path, default=Path("artifacts/v4"))
+    predict.add_argument("--model-dir", type=Path, default=Path("artifacts/v5"))
     predict.add_argument("--requests", type=Path, default=Path("data/requests.parquet"))
     predict.add_argument("--output", type=Path, default=Path("outputs/answer.csv"))
     predict.add_argument("--batch-size", type=int, default=256)
@@ -36,6 +36,7 @@ def main() -> None:
         parser.error("--workers must be positive")
     if args.command == "inspect":
         import pyarrow.parquet as pq
+
         from .data import time_bounds
         result = {file.name: {"rows": pq.ParquetFile(file).metadata.num_rows,
                              "bytes": file.stat().st_size,

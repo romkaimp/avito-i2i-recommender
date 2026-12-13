@@ -6,6 +6,7 @@ from pathlib import Path
 from .data import DAY_US, HOUR_US, time_bounds
 from .examples import make_fold
 from .store import prepare
+from .transfer import Transfer
 
 
 def train(data: Path, output: Path, cutoff: int, days: int,
@@ -23,5 +24,6 @@ def train(data: Path, output: Path, cutoff: int, days: int,
                  for day in range(1, days + 1)]
         for task in tasks:
             task.result()
-    from .neural import learn
+    from .learning import learn
+    Transfer(output / "index", cutoff).save(output / "graph")
     return learn(output, days, device)

@@ -6,8 +6,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from .data import KEYS, TIME, DAY_US, history
+from .data import DAY_US, KEYS, TIME, history
 from .timeline import prepare_timeline
+from .transfer import prepare_transfer
 
 
 def prepare(data: Path, folder: Path, cutoff: int = 0):
@@ -46,6 +47,7 @@ def prepare(data: Path, folder: Path, cutoff: int = 0):
     (folder / "snapshot.json").write_text(json.dumps({"cutoff": cutoff, "first": first}))
     del events, mapping, catalog, frame
     prepare_timeline(data, folder, cutoff)
+    prepare_transfer(folder)
 
 
 class Store:

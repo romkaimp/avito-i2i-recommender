@@ -1,58 +1,6 @@
-# See README for the GPU wheel. A local +cu128 build satisfies this pin.
-torch==2.8.0
-catboost==1.2.10
-    # via avito-i2i-recommender (pyproject.toml)
-contourpy==1.4.0
-    # via matplotlib
-cycler==0.12.1
-    # via matplotlib
-fonttools==4.69.1
-    # via matplotlib
-graphviz==0.21
-    # via catboost
-kiwisolver==1.5.1
-    # via matplotlib
-matplotlib==3.11.2
-    # via catboost
-narwhals==2.31.0
-    # via plotly
+# See README for the CUDA wheel. The CPU build is supported too.
 numpy==2.5.5
-    # via
-    #   avito-i2i-recommender (pyproject.toml)
-    #   catboost
-    #   contourpy
-    #   matplotlib
-    #   pandas
-    #   scipy
-packaging==26.4
-    # via
-    #   matplotlib
-    #   plotly
-pandas==3.1.2
-    # via catboost
-pillow==13.0.0
-    # via matplotlib
-plotly==7.2.0
-    # via catboost
 polars==2.2.0
-    # via avito-i2i-recommender (pyproject.toml)
-polars-runtime-32==2.2.0
-    # via polars
 pyarrow==26.0.1
-    # via avito-i2i-recommender (pyproject.toml)
-pyparsing==3.3.3
-    # via matplotlib
-python-dateutil==4.0.0
-    # via
-    #   matplotlib
-    #   pandas
 scipy==1.18.1
-    # via
-    #   avito-i2i-recommender (pyproject.toml)
-    #   catboost
-six==1.17.0
-    # via catboost
-tzdata==2026.6
-    # via
-    #   pandas
-    #   python-dateutil
+torch==2.8.0

@@ -3,8 +3,9 @@
 import numpy as np
 from scipy.sparse import csr_matrix
 
-from .timeline import CONTEXT
 from .sessions import SESSION_FEATURES, SessionGraph, peer_stats
+from .timeline import CONTEXT
+from .transfer import NAMES as TRANSFER_FEATURES
 
 WIDTH = 512
 
@@ -31,7 +32,8 @@ COLLABORATIVE = [
     "fresh_rank", "demand_rank", "local_supply", "market_size", "market_views",
     "location_activity", "relative_age", "relative_views", "recent_seen",
 ]
-FEATURES = BASE + COLLABORATIVE + SESSION_FEATURES + CONTEXT
+CORE = BASE + COLLABORATIVE + SESSION_FEATURES + CONTEXT
+FEATURES = CORE + TRANSFER_FEATURES
 
 
 def popular_pools(locations, demand, ids):
@@ -60,12 +62,12 @@ def item_stats(n, items, age, kind, pairs, last):
         mask = age <= h
         code = items[mask] * 3 + kind[mask]
         recent[h] = np.bincount(code, minlength=3 * n).reshape(n, 3).astype(np.float32)
-    views, favorites, contacts = by_action
-    day_views, day_fav, day_msg = recent[24].T
+    contacts = by_action[2]
+    day_views, _, day_msg = recent[24].T
     conversion = (contacts + .4) / (audience + 15)
     day_conversion = (day_msg + .25) / (day_views + 10)
     trend = (recent[6][:, 0] + 1) / (recent[72][:, 0] + 5)
-    # Эвристика используется только для отбора. Итоговые веса учит CatBoost.
+    # Эта эвристика нужна для отбора. Финальные оценки вычисляют нейросети.
     demand = sum(recent[h] @ np.array([1., 3., 12.], np.float32) * w
                  for h, w in zip(HORIZONS, [2., 2., 1., .25, .05]))
     demand = np.log1p(demand) + 1.4 * trend + 3 * day_conversion + 2 * conversion
@@ -181,7 +183,7 @@ class Group:
         ]))
         pool = pool[(pool != anchor) & ~np.isin(pool, blocked)]
         if not len(pool):
-            return self.ids[pool], np.empty((0, len(FEATURES) - len(CONTEXT)), np.float32)
+            return self.ids[pool], np.empty((0, len(CORE) - len(CONTEXT)), np.float32)
         edge = np.zeros((len(pool), len(edges)), np.float32)
         for k, (indices, values) in enumerate(edges):
             positions = np.searchsorted(pool, indices)

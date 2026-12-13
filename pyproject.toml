@@ -3,7 +3,7 @@ name = "avito-i2i-recommender"
 version = "0.1.0"
 description = "Time-aware item-to-item recommendations for the Avito bootcamp"
 requires-python = ">=3.12"
-dependencies = ["numpy", "polars", "pyarrow", "scipy", "catboost", "torch==2.8.0"]
+dependencies = ["numpy", "polars", "pyarrow", "scipy", "torch==2.8.0"]
 
 [project.optional-dependencies]
 dev = ["pytest"]

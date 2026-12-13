@@ -55,6 +55,11 @@ def metrics(labels, scores, sizes, relevant, total):
             ndcg[i] = (y[order[:10]] @ discounts[:len(order)]) / discounts[:count].sum()
             recall[i] = y[order].sum() / count
         pos += n
-    return dict(queries=total, with_targets=len(sizes), ndcg10=ndcg.mean(),
-                recall100=recall.mean(), ndcg10_all=ndcg.sum() / total,
-                recall100_all=recall.sum() / total), ndcg
+    return {
+        "queries": total,
+        "with_targets": len(sizes),
+        "ndcg10": ndcg.mean(),
+        "recall100": recall.mean(),
+        "ndcg10_all": ndcg.sum() / total,
+        "recall100_all": recall.sum() / total,
+    }, ndcg
