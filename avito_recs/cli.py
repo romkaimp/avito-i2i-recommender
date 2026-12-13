@@ -13,17 +13,16 @@ def main() -> None:
     inspect.add_argument("--data-dir", type=Path, default=Path("data"))
     train = sub.add_parser("train", help="Temporal validation, ranker training and final index")
     train.add_argument("--data-dir", type=Path, default=Path("data"))
-    train.add_argument("--output-dir", type=Path, default=Path("artifacts/v3"))
+    train.add_argument("--output-dir", type=Path, default=Path("artifacts/v4"))
     train.add_argument("--cutoff-us", type=int, default=0)
     train.add_argument("--device", choices=["GPU", "CPU"], default="CPU")
     train.add_argument("--days", type=int, default=14)
-    train.add_argument("--iterations", type=int, default=2000)
     train.add_argument("--workers", type=int, default=1)
     predict = sub.add_parser("predict", help="Write request_id,item_ids CSV")
-    predict.add_argument("--model-dir", type=Path, default=Path("artifacts/v3"))
+    predict.add_argument("--model-dir", type=Path, default=Path("artifacts/v4"))
     predict.add_argument("--requests", type=Path, default=Path("data/requests.parquet"))
     predict.add_argument("--output", type=Path, default=Path("outputs/answer.csv"))
-    predict.add_argument("--batch-size", type=int, default=512)
+    predict.add_argument("--batch-size", type=int, default=256)
     predict.add_argument("--workers", type=int, default=1)
     validate = sub.add_parser("validate", help="Check CSV against original data independently")
     validate.add_argument("--answer", type=Path, default=Path("outputs/answer.csv"))
@@ -46,7 +45,7 @@ def main() -> None:
     elif args.command == "train":
         from .pipeline import train
         result = train(args.data_dir, args.output_dir, args.cutoff_us, args.days,
-                       args.iterations, args.device, args.workers)
+                       args.device, args.workers)
     elif args.command == "predict":
         from .inference import predict
         result = predict(args.model_dir, args.requests, args.output, args.workers, args.batch_size)

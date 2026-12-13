@@ -1,4 +1,4 @@
-"""Пакетный инференс на CPU. Каждая группа обрабатывается одним процессом."""
+"""Пакетный инференс. Каждая группа обрабатывается одним процессом."""
 
 import csv
 import json
@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 
 from .examples import batches
-from .learning import load_models, scores
+from .retrieval import FEATURES
 from .neighbors import Neighbors, find_neighbors
 from .store import Store
 
@@ -18,14 +18,27 @@ from .store import Store
 def predict_part(model_dir, requests, batch_size, arrays=None):
     index = Store(model_dir / "index")
     neighbors = Neighbors(index.folder, arrays) if arrays is not None else None
-    selected, models = load_models(model_dir)
+    selected = json.loads((model_dir / "ranking.json").read_text())["selected"]
+    if selected == "neural":
+        import torch
+        from .neural import load_ensemble, ensemble_scores
+        torch.set_num_threads(3)
+        models = load_ensemble(model_dir, "cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        from .learning import load_models, scores
+        selected, models = load_models(model_dir)
+        schema = next(iter(models.values())).feature_names_
+        columns = [FEATURES.index(name) for name in schema] if schema[0] in FEATURES else slice(None)
     answers = {}
     for positions, candidates in batches(index, requests, index.snapshot["cutoff"], batch_size, neighbors):
         sizes = np.array([len(items) for items, x in candidates])
         if not sizes.sum():
             continue
         features = np.concatenate([x for items, x in candidates])
-        pred = scores(models, features, sizes)[selected]
+        if selected == "neural":
+            pred = ensemble_scores(models, features, sizes)
+        else:
+            pred = scores(models, features[:, columns], sizes)[selected]
         offset = 0
         for q, (items, _) in zip(positions, candidates):
             order = np.argsort(-pred[offset:offset + len(items)], kind="stable")[:10]

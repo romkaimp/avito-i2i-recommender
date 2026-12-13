@@ -43,16 +43,17 @@ def labeled_queries(data: Path, cutoff: int) -> tuple[pl.DataFrame, int]:
 
 def metrics(labels, scores, sizes, relevant, total):
     """Считаем IDCG и Recall по всем допустимым целям, включая не найденные."""
+    scores = np.asarray(scores, dtype=float)
     discounts = 1 / np.log2(np.arange(2, 12))
     ndcg = np.zeros(len(sizes))
     recall = np.zeros(len(sizes))
     pos = 0
     for i, (n, count) in enumerate(zip(sizes, relevant)):
         y = labels[pos:pos + n]
-        order = np.argsort(-scores[pos:pos + n], kind="stable")[:10]
+        order = np.argsort(-scores[pos:pos + n], kind="stable")[:100]
         if count:
-            ndcg[i] = (y[order] @ discounts[:len(order)]) / discounts[:count].sum()
-            recall[i] = y[:100].sum() / count
+            ndcg[i] = (y[order[:10]] @ discounts[:len(order)]) / discounts[:count].sum()
+            recall[i] = y[order].sum() / count
         pos += n
     return dict(queries=total, with_targets=len(sizes), ndcg10=ndcg.mean(),
                 recall100=recall.mean(), ndcg10_all=ndcg.sum() / total,

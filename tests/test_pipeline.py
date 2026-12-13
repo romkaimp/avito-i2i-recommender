@@ -117,6 +117,49 @@ def test_feature_schema_is_unique():
     assert len(FEATURES) == len(set(FEATURES))
 
 
+def test_recall_and_oracle_with_over_100_candidates():
+    y = np.zeros(120, dtype=np.uint8)
+    y[-1] = 1
+    raw, _ = metrics(y, -np.arange(len(y)), [120], [1], 1)
+    best, _ = metrics(y, y, [120], [1], 1)
+    assert raw["recall100"] == 0
+    assert best["ndcg10"] == best["recall100"] == 1
+
+
+def test_attention_is_independent_of_padding_and_order():
+    import torch
+    from avito_recs.neural import RankingNet, loss
+    torch.manual_seed(2)
+    x = torch.randn(2, 5, len(FEATURES))
+    mask = torch.tensor([[1, 1, 1, 0, 0], [0, 0, 0, 0, 0]], dtype=torch.bool)
+    net = RankingNet().eval()
+    y = torch.zeros(2, 5, 2)
+    y[0, 0] = 1
+    original = net(x, mask)
+    x = x.clone()
+    x[~mask] = -50
+    assert torch.allclose(net(x, mask)[mask], original[mask], atol=1e-6)
+    order = [2, 0, 4, 3, 1]
+    permuted = net(x[:, order], mask[:, order])
+    assert torch.allclose(original[:, order][mask[:, order]], permuted[mask[:, order]], atol=1e-6)
+    error = loss(original, mask, y)
+    assert torch.isfinite(error)
+    error.backward()
+    assert all(torch.isfinite(p.grad).all() for p in net.parameters())
+
+
+def test_supervision_is_not_a_feature(sample):
+    from avito_recs.examples import make_fold
+    from avito_recs.neural import read_day
+    path, _ = sample
+    make_fold(path, path, day=1, cutoff=DAY_US)
+    (x, mask, y), _ = read_day(path, 1, "cpu", None)
+    assert x.shape[-1] == len(FEATURES)
+    assert mask.sum().item() == 3
+    assert y[:, :, 0].sum().item() == 2
+    assert (y[:, :, 0] <= y[:, :, 1]).all()
+
+
 def test_predict_roundtrip(sample):
     path, _ = sample
     serving = path / "serving"

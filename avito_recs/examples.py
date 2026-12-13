@@ -6,8 +6,8 @@ from time import perf_counter
 import numpy as np
 import polars as pl
 
-from .data import DAY_US, HOUR_US
-from .retrieval import FEATURES, Group
+from .data import DAY_US, HOUR_US, TIME
+from .retrieval import FEATURES, Group, WIDTH
 from .neighbors import Neighbors, find_neighbors
 from .store import Store
 from .windows import labeled_queries, metrics
@@ -39,7 +39,7 @@ def batches(store, queries, cutoff, batch_size=512, neighbors=None):
             for q, a in frame.select("q", "item").iter_rows():
                 ids, loc = item_id[part], location[part]
                 order = np.argsort(loc != loc[a], kind="stable")
-                chosen = ids[order[order != a][:100]]
+                chosen = ids[order[order != a][:WIDTH]]
                 yield [q], [(chosen, np.zeros((len(chosen), len(FEATURES)), np.float32))]
             continue
         model = Group(item_id[part], location[part], events)
@@ -51,7 +51,7 @@ def batches(store, queries, cutoff, batch_size=512, neighbors=None):
         del model
 
 
-def make_fold(data: Path, output: Path, day: int, cutoff: int = 0, neighbors=None):
+def make_fold(data: Path, output: Path, day: int, cutoff: int = 0):
     start = perf_counter()
     store = Store(output / "index")
     boundary = cutoff - day * DAY_US
@@ -62,16 +62,26 @@ def make_fold(data: Path, output: Path, day: int, cutoff: int = 0, neighbors=Non
     n = len(targets)
     relevant = np.array([len(t) for t in targets])
     sizes = np.zeros(n, dtype=np.int32)
-    x = np.zeros((n, 100, len(FEATURES)), dtype=np.float32)
-    y = np.zeros((n, 100), dtype=np.uint8)
-    for positions, rows in batches(store, queries, boundary, neighbors=neighbors):
+    x = np.zeros((n, WIDTH, len(FEATURES)), dtype=np.float32)
+    y = np.zeros((n, WIDTH), dtype=np.uint8)
+    # Вторая разметка включает любое действие в целевые сутки. Будущие
+    # события не участвуют ни в поиске, ни в вычислении входных признаков.
+    action = np.zeros_like(y)
+    future = (pl.scan_parquet(data / "history.parquet")
+              .filter(pl.col(TIME).is_between(boundary, boundary + DAY_US, closed="left"))
+              .select("user_id", "item_id").collect()
+              .join(queries.select("user_id").unique(), on="user_id", how="semi")
+              .group_by("user_id").agg(pl.col("item_id").unique()))
+    following = dict(future.iter_rows())
+    for positions, rows in batches(store, queries, boundary):
         for q, (items, features) in zip(positions, rows):
             sizes[q] = len(items)
             x[q, :len(items)] = features
             y[q, :len(items)] = np.isin(items, targets[q])
-    used = np.arange(100) < sizes[:, None]
+            action[q, :len(items)] = np.isin(items, following[queries["user_id"][q]])
+    used = np.arange(WIDTH) < sizes[:, None]
     features, labels = x[used], y[used]
-    report, _ = metrics(labels, features[:, FEATURES.index("source_score")], sizes, relevant, total)
-    print(f"Day {day}, {perf_counter()-start:.1f}s, {report}", flush=True)
+    report, _ = metrics(labels, -np.arange(len(labels)), sizes, relevant, total)
+    print(f"Day {day}, {perf_counter()-start:.1f}s, retrieval {report}", flush=True)
     np.savez(output / f"day{day}.npz", x=features, y=labels, sizes=sizes,
-             relevant=relevant, total=total, cutoff=boundary)
+             relevant=relevant, total=total, cutoff=boundary, seen_next=action[used])

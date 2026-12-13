@@ -4,6 +4,9 @@ import numpy as np
 from scipy.sparse import csr_matrix
 
 from .timeline import CONTEXT
+from .sessions import SESSION_FEATURES, SessionGraph, peer_stats
+
+WIDTH = 512
 
 HORIZONS = (1, 6, 24, 72, 168)
 ACTIONS = ("views", "favorites", "messages")
@@ -28,7 +31,7 @@ COLLABORATIVE = [
     "fresh_rank", "demand_rank", "local_supply", "market_size", "market_views",
     "location_activity", "relative_age", "relative_views", "recent_seen",
 ]
-FEATURES = BASE + COLLABORATIVE + CONTEXT
+FEATURES = BASE + COLLABORATIVE + SESSION_FEATURES + CONTEXT
 
 
 def popular_pools(locations, demand, ids):
@@ -122,6 +125,14 @@ class Group:
         self.profile = matrix(strength * np.exp2(-self.age / 36) / self.norm[self.items])
         self.profile.data[self.profile.data < .015] = 0
         self.profile.eliminate_zeros()
+        self.sessions = SessionGraph(self, events)
+        self.peer = peer_stats(self)
+        self.total_audience = self.audience.sum()
+        self.rates = (self.stats[:, 4:6].sum(axis=0) + 1) / (self.total_audience + 10)
+        # Недавние поступления с признаками спроса, включая небольшие аудитории.
+        freshness = (self.demand + 2.5 * (self.stats[:, 1] < 12)
+                     + 5 * self.stats[:, 22] + 3 * self.stats[:, 21])
+        self.trending, self.local_trends = popular_pools(locations, freshness, ids)
 
     def overlaps(self, rows, anchors, neighbors):
         """Считаем только строки нужных запросов, без полной матрицы item × item."""
@@ -137,7 +148,8 @@ class Group:
         return (direct @ self.graph, shared @ self.graph, shared @ self.contacts,
                 neighbors @ self.graph, neighbors @ self.contacts, neighbors @ self.likes,
                 neighbors @ self.recent, neighbors.power(2) @ self.graph,
-                recent @ self.graph, recent @ self.contacts)
+                recent @ self.graph, recent @ self.contacts,
+                *self.sessions.neighbors(rows, anchors))
 
     def batch(self, users, anchors, anchor_hours, neighbors, cutoff):
         rows = np.searchsorted(self.users, users)
@@ -163,12 +175,13 @@ class Group:
         blocked = mine[self.msg[section] > 0]
         location = self.locations[anchor]
         pool = np.unique(np.concatenate([
-            self.popular[:160 + len(blocked)], self.local[location], mine,
+            self.popular[:WIDTH + len(blocked) + 1], self.local[location], mine,
+            self.trending[:300], self.local_trends[location],
             *[indices for indices, _ in edges],
         ]))
         pool = pool[(pool != anchor) & ~np.isin(pool, blocked)]
         if not len(pool):
-            return self.ids[pool], np.empty((0, len(BASE) + len(COLLABORATIVE)), np.float32)
+            return self.ids[pool], np.empty((0, len(FEATURES) - len(CONTEXT)), np.float32)
         edge = np.zeros((len(pool), len(edges)), np.float32)
         for k, (indices, values) in enumerate(edges):
             positions = np.searchsorted(pool, indices)
@@ -197,7 +210,13 @@ class Group:
         priority = (12 / (cr + 8) + 10 / (br + 8) + 6 / (fr + 8)
                     + 2 / (self.demand_rank[pool] + 12) + .012 * score
                     + .15 * same + 1.5 * personal / (1 + self.age_for(mine, section, pool) / 72))
-        best = np.lexsort((self.ids[pool], -priority))[:100]
+        session = (edge[:, 10] + .25 * edge[:, 11]) / denom
+        extended = (edge[:, 14] + .25 * edge[:, 15]) / denom
+        focused = edge[:, 13] / denom
+        sr, er, ir = map(rank, (session, extended, focused))
+        priority += (6 / (sr + 8) + 5 / (er + 8) + 4 / (ir + 8)
+                     + .04 * (self.stats[pool, 1] < 12) + .5 * personal)
+        best = np.lexsort((self.ids[pool], -priority))[:WIDTH]
         chosen = pool[best]
         features = self.describe(section, anchor, hours, chosen, score[best])
         ev = edge[best]
@@ -210,7 +229,20 @@ class Group:
             self.audience[chosen] / (self.audience[anchor] + 1),
             features[:, 1] / (features[:, 3] + 1),
         ])
-        x = np.column_stack([self.stats[chosen], graph[best], features, extra]).astype(np.float32)
+        stats = self.stats[chosen]
+        viewer_count = stats[:, 0]
+        def lift(j):
+            prior = self.rates[j-4]
+            return (stats[:, j] / prior + 5) / (viewer_count + 5)
+        paths = np.column_stack([
+            ev[:, 10:], sr[best], er[best], ir[best], session[best], focused[best],
+            extended[best], self.peer[chosen], stats[:, 1] - hours, stats[:, 1] < hours,
+            (features[:, 9] + 1) * len(self.ids) / ((features[:, 13] + 5) * count),
+            viewer_count * len(self.ids) / (self.total_audience + 1),
+            lift(4), lift(5), (stats[:, 5] + .1) / (viewer_count + 3),
+            (stats[:, 12] + .25) / (stats[:, 18] + 1),
+        ])
+        x = np.column_stack([stats, graph[best], features, extra, paths]).astype(np.float32)
         return self.ids[chosen], x
 
     def age_for(self, mine, section, pool):
